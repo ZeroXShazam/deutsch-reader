@@ -51,9 +51,9 @@ export function lookupWord(
 ): LookupResult {
   const surface = word.replace(/^[^\p{L}ÄÖÜäöüß-]+|[^\p{L}ÄÖÜäöüß-]+$/gu, "");
   const d = dict!;
-  const { entry } = resolveVerbEntry(surface, fullText, tokenIndex, d);
+  const { entry, lemmaKey } = resolveVerbEntry(surface, fullText, tokenIndex, d);
   const display = entry ? formatDictEntry(entry) : surface;
-  return { surface, entry, display };
+  return { surface, entry, display, lemmaKey: lemmaKey ?? undefined };
 }
 
 export function lookupPhrase(words: string[], fullText: string, startIndex: number): LookupResult[] {

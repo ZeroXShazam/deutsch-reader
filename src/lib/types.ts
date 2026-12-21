@@ -8,6 +8,10 @@ export type DictEntry = {
   sep?: boolean;
   sp?: string;
   rfl?: boolean;
+  /** English gloss (infinitive sense, without "to"). */
+  en?: string;
+  enPast?: string;
+  enPres?: string;
 };
 
 export type Dictionary = {
@@ -62,5 +66,6 @@ export type LookupResult = {
   surface: string;
   entry: DictEntry | null;
   display: string;
+  lemmaKey?: string;
   english?: string;
 };

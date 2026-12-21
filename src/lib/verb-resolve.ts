@@ -5,11 +5,41 @@ import { normalizeForm, SEP_PREFIXES, type TextToken, tokenizeText } from "./ger
 export const PARTICLES_SORTED = [...SEP_PREFIXES].sort((a, b) => b.length - a.length);
 const PARTICLES_NORM = new Set(PARTICLES_SORTED.map((p) => normalizeForm(p)));
 
-export function isParticleWord(word: string): boolean {
-  return PARTICLES_NORM.has(normalizeForm(word));
+export const REFLEXIVE_PRONOUNS = new Set([
+  "sich",
+  "mich",
+  "dich",
+  "uns",
+  "euch",
+]);
+
+const CLOSING_QUOTE_RE = /["»”'\u201c\u201d\u00bb]/;
+const OPENING_QUOTE_RE = /[„"«'\u201e\u00ab‚]/;
+
+export function cleanClauseWord(word: string): string {
+  return word
+    .replace(/^[\s„"«'\u201c\u201e\u00ab‚]+/u, "")
+    .replace(/[\s"»”'\u201d\u00bb›']+$/u, "");
 }
 
-export function clauseWordStrings(text: string, wordIndex: number): { words: string[]; verbIndex: number } {
+export function isParticleWord(word: string): boolean {
+  return PARTICLES_NORM.has(normalizeForm(cleanClauseWord(word)));
+}
+
+function spaceEndsClause(spaceText: string): boolean {
+  if (/[.!?…\n]/.test(spaceText)) return true;
+  if (CLOSING_QUOTE_RE.test(spaceText)) return true;
+  return false;
+}
+
+function wordEndsClause(word: string): boolean {
+  return CLOSING_QUOTE_RE.test(word);
+}
+
+export function clauseWordStrings(
+  text: string,
+  wordIndex: number
+): { words: string[]; verbIndex: number } {
   const tokens = tokenizeText(text);
   const wordTokens = tokens.filter((t) => t.type === "word");
   const positions = wordTokens.map((t) => ({
@@ -28,15 +58,29 @@ export function clauseWordStrings(text: string, wordIndex: number): { words: str
       clauseStart = i + 1;
       break;
     }
-  }
-  let clauseEnd = tokens.length;
-  for (let i = idxInFull; i < tokens.length; i++) {
-    const sp = tokens[i];
-    if (sp.type === "space" && /[.!?…\n]/.test(sp.text)) {
-      clauseEnd = i;
+    if (sp.type === "space" && OPENING_QUOTE_RE.test(sp.text)) {
+      clauseStart = i + 1;
+      break;
+    }
+    if (sp.type === "word" && OPENING_QUOTE_RE.test(sp.text.charAt(0))) {
+      clauseStart = i;
       break;
     }
   }
+
+  let clauseEnd = tokens.length;
+  for (let i = idxInFull; i < tokens.length; i++) {
+    const sp = tokens[i];
+    if (sp.type === "space" && spaceEndsClause(sp.text)) {
+      clauseEnd = i;
+      break;
+    }
+    if (sp.type === "word" && wordEndsClause(sp.text)) {
+      clauseEnd = i + 1;
+      break;
+    }
+  }
+
   const clauseTokens = tokens.slice(clauseStart, clauseEnd);
   const words = clauseTokens.filter((t) => t.type === "word").map((t) => t.text);
   const verbIndex = clauseTokens
@@ -45,25 +89,13 @@ export function clauseWordStrings(text: string, wordIndex: number): { words: str
   return { words, verbIndex: Math.max(0, verbIndex) };
 }
 
-export function findParticleInClause(clauseWords: string[], verbIndex: number): string | null {
-  const norms = clauseWords.map(normalizeForm);
-  const found: { p: string; idx: number }[] = [];
-  for (let i = 0; i < clauseWords.length; i++) {
-    const n = norms[i];
-    if (PARTICLES_NORM.has(n)) found.push({ p: clauseWords[i], idx: i });
-  }
-  if (!found.length) return null;
-  const after = found.filter((f) => f.idx > verbIndex);
-  if (after.length) return after[after.length - 1].p;
-  return found[found.length - 1].p;
-}
-
 export function clauseHasReflexive(clauseWords: string[]): boolean {
-  return clauseWords.some((w) => normalizeForm(w) === "sich");
+  return clauseWords.some((w) => REFLEXIVE_PRONOUNS.has(normalizeForm(cleanClauseWord(w))));
 }
 
 function lookupForm(d: Dictionary, form: string): DictEntry | null {
-  return d.forms[normalizeForm(form)] ?? null;
+  const c = cleanClauseWord(form);
+  return d.forms[normalizeForm(c)] ?? d.forms[normalizeForm(form)] ?? null;
 }
 
 export function compoundLemmaCandidates(
@@ -71,27 +103,84 @@ export function compoundLemmaCandidates(
   baseLemma: string,
   reflexive: boolean
 ): string[] {
-  const p = normalizeForm(particle);
-  const base = baseLemma.toLowerCase();
+  const p = normalizeForm(cleanClauseWord(particle));
+  const base = baseLemma.toLowerCase().replace(/^sich\s+/i, "");
   const out: string[] = [];
-  if (p === "zurueck" || p === "zurück") out.push(`zurück${base}`, `zurueck${base}`);
-  else out.push(`${p}${base}`);
+  if (p === "zurueck" || normalizeForm(particle) === "zurueck") {
+    out.push(`zurück${base}`, `zurueck${base}`);
+  } else {
+    out.push(`${p}${base}`);
+  }
   if (reflexive) {
     out.push(`sich ${p}${base}`);
-    if (p === "an" || p === "auf") out.push(`sich ${base}`); // anhören
+    if (p === "an" || p === "auf" || p === "ab") {
+      out.push(`${p}${base}`);
+    }
   }
   return [...new Set(out)];
 }
 
-/** Find finite verb in clause when user clicks a particle. */
-export function findVerbIndexForParticle(clauseWords: string[], particleIndex: number, d: Dictionary): number {
+function pickBestVerbHit(hits: DictEntry[], reflexive: boolean): DictEntry | null {
+  if (!hits.length) return null;
+  if (reflexive) {
+    return hits.find((h) => h.rfl) ?? hits[0];
+  }
+  return hits.find((h) => !h.rfl) ?? hits[0];
+}
+
+function compoundExists(
+  d: Dictionary,
+  particle: string,
+  verbWord: string,
+  reflexive: boolean
+): DictEntry | null {
+  const base = lookupForm(d, verbWord);
+  const baseLemma = base?.l ?? cleanClauseWord(verbWord);
+  const hits: DictEntry[] = [];
+  for (const cand of compoundLemmaCandidates(particle, baseLemma, reflexive)) {
+    const hit = lookupForm(d, cand);
+    if (hit?.t === "v") hits.push(hit);
+  }
+  return pickBestVerbHit(hits, reflexive);
+}
+
+/**
+ * Detached separable particle: clause-final (last lexical word), after the finite verb,
+ * and particle+verb exists in the dictionary (not a governing preposition).
+ */
+export function findParticleInClause(
+  clauseWords: string[],
+  verbIndex: number,
+  d: Dictionary
+): string | null {
+  if (!clauseWords.length) return null;
+  const cleaned = clauseWords.map(cleanClauseWord);
+  const lastIdx = cleaned.length - 1;
+  const last = cleaned[lastIdx];
+  if (!isParticleWord(last)) return null;
+  if (lastIdx <= verbIndex) return null;
+
+  const verb = cleaned[verbIndex];
+  if (!verb) return null;
+  const reflexive = clauseHasReflexive(cleaned);
+  if (!compoundExists(d, last, verb, reflexive)) return null;
+  return clauseWords[lastIdx];
+}
+
+export function findVerbIndexForParticle(
+  clauseWords: string[],
+  particleIndex: number,
+  d: Dictionary
+): number {
+  const cleaned = clauseWords.map(cleanClauseWord);
   for (let i = particleIndex - 1; i >= 0; i--) {
-    const e = lookupForm(d, clauseWords[i]);
+    const n = normalizeForm(cleaned[i]);
+    if (REFLEXIVE_PRONOUNS.has(n)) continue;
+    const e = lookupForm(d, cleaned[i]);
     if (e?.t === "v") return i;
-    if (normalizeForm(clauseWords[i]) === "sich") continue;
   }
   for (let i = 0; i < particleIndex; i++) {
-    const e = lookupForm(d, clauseWords[i]);
+    const e = lookupForm(d, cleaned[i]);
     if (e?.t === "v") return i;
   }
   return Math.max(0, particleIndex - 1);
@@ -103,36 +192,30 @@ export function resolveVerbEntry(
   tokenIndex: number,
   d: Dictionary
 ): { entry: DictEntry | null; lemmaKey: string | null; particle: string | null } {
-  let { words: clauseWords, verbIndex } = clauseWordStrings(fullText, tokenIndex); // verbIndex updated below
+  let { words: clauseWords, verbIndex } = clauseWordStrings(fullText, tokenIndex);
   let particle: string | null = null;
+  const cleanedSurface = cleanClauseWord(surface);
 
-  if (isParticleWord(surface)) {
-    const pIdx = clauseWords.findIndex((w) => normalizeForm(w) === normalizeForm(surface));
+  if (isParticleWord(cleanedSurface)) {
+    const pIdx = clauseWords.findIndex(
+      (w) => normalizeForm(cleanClauseWord(w)) === normalizeForm(cleanedSurface)
+    );
     if (pIdx >= 0) {
       particle = clauseWords[pIdx];
       verbIndex = findVerbIndexForParticle(clauseWords, pIdx, d);
       surface = clauseWords[verbIndex] ?? surface;
     }
   } else {
-    particle = findParticleInClause(clauseWords, verbIndex);
+    particle = findParticleInClause(clauseWords, verbIndex, d);
   }
 
   const direct = lookupForm(d, surface);
   const reflexive = clauseHasReflexive(clauseWords);
 
   if (particle) {
-    const baseLemma = direct?.l ?? surface;
-    for (const cand of compoundLemmaCandidates(particle, baseLemma, reflexive)) {
-      const hit = lookupForm(d, cand);
-      if (hit?.t === "v") {
-        return { entry: hit, lemmaKey: cand, particle };
-      }
-    }
-    for (const cand of compoundLemmaCandidates(particle, normalizeForm(baseLemma), reflexive)) {
-      const hit = lookupForm(d, cand);
-      if (hit?.t === "v") {
-        return { entry: hit, lemmaKey: cand, particle };
-      }
+    const hit = compoundExists(d, particle, surface, reflexive);
+    if (hit) {
+      return { entry: hit, lemmaKey: hit.l, particle };
     }
   }
 
@@ -147,17 +230,12 @@ export function tokenIsSeparableParticle(
 ): boolean {
   if (token.type !== "word") return false;
   if (!isParticleWord(token.text)) return false;
-  const { words } = clauseWordStrings(fullText, token.index!);
-  const pIdx = words.findIndex((w) => normalizeForm(w) === normalizeForm(token.text));
+  const { words, verbIndex } = clauseWordStrings(fullText, token.index!);
+  const pIdx = words.findIndex(
+    (w) => normalizeForm(cleanClauseWord(w)) === normalizeForm(cleanClauseWord(token.text))
+  );
   if (pIdx < 0) return false;
-  const vi = findVerbIndexForParticle(words, pIdx, d);
-  const particle = words[pIdx];
-  const verb = words[vi];
-  if (!verb) return false;
-  const base = lookupForm(d, verb);
-  const reflexive = clauseHasReflexive(words);
-  for (const cand of compoundLemmaCandidates(particle, base?.l ?? verb, reflexive)) {
-    if (lookupForm(d, cand)?.t === "v") return true;
-  }
-  return false;
+  const particle = findParticleInClause(words, verbIndex, d);
+  if (!particle) return false;
+  return normalizeForm(cleanClauseWord(particle)) === normalizeForm(cleanClauseWord(token.text));
 }

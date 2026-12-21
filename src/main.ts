@@ -19,6 +19,7 @@ import { supabaseConfigured } from "./lib/supabase";
 import { loadDictionary, lookupWord, dictionaryLoadError, getDictionary } from "./lib/dict";
 import { tokenIsSeparableParticle } from "./lib/verb-resolve";
 import { tokenizeText, sentenceAround, normalizeForm } from "./lib/german";
+import { lookupEnglish } from "./lib/lookup-english";
 import { translatePhrase } from "./lib/translate";
 import { newVocabCard, scheduleAgain } from "./lib/srs";
 import { vocabToCsv, vocabToAnki, downloadText } from "./lib/export";
@@ -266,7 +267,7 @@ async function showWordPopup(word: string, wordIndex: number, story: Story, ev: 
     ? Number((ev.target as HTMLElement).dataset.o)
   : story.text.indexOf(word);
   const sentence = sentenceAround(story.text, offset);
-  await openPopup([result], sentence, story, ev.clientX, ev.clientY);
+  await openPopup([result], sentence, story, ev.clientX, ev.clientY, undefined, wordIndex);
 }
 
 async function showPhrasePopup(slice: string[], startIdx: number, story: Story, ev: MouseEvent) {
@@ -277,7 +278,7 @@ async function showPhrasePopup(slice: string[], startIdx: number, story: Story, 
   const sentence = sentenceAround(story.text, offset >= 0 ? offset : 0);
   const en = await translatePhrase(phrase, loadSettings().translateLang);
   if (en) results.forEach((r) => (r.english = en));
-  await openPopup(results, sentence, story, ev.clientX, ev.clientY, phrase);
+  await openPopup(results, sentence, story, ev.clientX, ev.clientY, phrase, startIdx);
 }
 
 async function openPopup(
@@ -286,14 +287,21 @@ async function openPopup(
   story: Story,
   x: number,
   y: number,
-  phrase?: string
+  phrase?: string,
+  tokenIndex = 0
 ) {
   const root = document.getElementById("popup-root")!;
   const primary = results[0];
   const en =
     primary.english ||
     (results.length === 1
-      ? await translatePhrase(primary.surface, loadSettings().translateLang)
+      ? await lookupEnglish(
+          primary.surface,
+          primary.entry,
+          story.text,
+          tokenIndex,
+          loadSettings().translateLang
+        )
       : "");
   const lines = results.map(
     (r) =>
