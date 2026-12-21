@@ -1,5 +1,6 @@
-import type { Dictionary, DictEntry, LookupResult } from "./types";
-import { normalizeForm, SEP_PREFIXES } from "./german";
+import type { Dictionary, LookupResult } from "./types";
+import { formatDictEntry } from "./format-entry";
+import { resolveVerbEntry } from "./verb-resolve";
 
 let dict: Dictionary | null = null;
 let loadError: string | null = null;
@@ -37,70 +38,26 @@ export function dictionaryLoadError(): string | null {
   return loadError;
 }
 
-function formatEntry(entry: DictEntry): string {
-  if (entry.t === "n") {
-    const art = entry.a || "?";
-    const pl = entry.pl ? `, ${entry.pl}` : "";
-    return `${art} ${entry.l}${pl}`;
-  }
-  if (entry.t === "v" && entry.p) {
-    return entry.p.join(", ");
-  }
-  if (entry.t === "a") {
-    return entry.l;
-  }
-  return entry.l;
+export function getDictionary(): Dictionary | null {
+  return dict;
 }
 
-function lookupKey(word: string, d: Dictionary): DictEntry | null {
-  const n = normalizeForm(word);
-  if (!n) return null;
-  return d.forms[n] ?? null;
-}
-
-/** Try separable-verb match: stem + particle in sentence tokens. */
+/** Clause-aware lookup with separable/reflexive verb resolution. */
 export function lookupWord(
   word: string,
-  tokens: string[],
-  tokenIndex: number
+  _tokens: string[],
+  tokenIndex: number,
+  fullText: string
 ): LookupResult {
   const surface = word.replace(/^[^\p{L}ÄÖÜäöüß-]+|[^\p{L}ÄÖÜäöüß-]+$/gu, "");
   const d = dict!;
-  let entry = lookupKey(surface, d);
-
-  if (!entry && tokens.length) {
-    const stem = normalizeForm(surface);
-    for (const p of SEP_PREFIXES) {
-      const candidate = d.forms[stem];
-      if (candidate?.sp === p) {
-        const after = tokens.slice(tokenIndex + 1, tokenIndex + 6);
-        const before = tokens.slice(Math.max(0, tokenIndex - 3), tokenIndex);
-        const pool = [...before, ...after].map((t) => normalizeForm(t));
-        if (pool.includes(p)) {
-          entry = { ...candidate, sep: true };
-          break;
-        }
-      }
-    }
-  }
-
-  if (!entry) {
-    const bare = surface.toLowerCase();
-    for (const prefix of SEP_PREFIXES) {
-      const particleNorm = prefix;
-      const combined = bare + particleNorm;
-      const rev = d.forms[particleNorm + bare];
-      if (rev?.t === "v") entry = rev;
-      else if (d.forms[combined]) entry = d.forms[combined];
-    }
-  }
-
-  const display = entry ? formatEntry(entry) : surface;
+  const { entry } = resolveVerbEntry(surface, fullText, tokenIndex, d);
+  const display = entry ? formatDictEntry(entry) : surface;
   return { surface, entry, display };
 }
 
-export function lookupPhrase(words: string[]): LookupResult[] {
-  return words.map((w, i) => lookupWord(w, words, i));
+export function lookupPhrase(words: string[], fullText: string, startIndex: number): LookupResult[] {
+  return words.map((w, i) => lookupWord(w, words, startIndex + i, fullText));
 }
 
 export function formatLemmaLine(result: LookupResult): string {

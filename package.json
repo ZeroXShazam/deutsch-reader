@@ -8,11 +8,13 @@
     "build": "npm run build:stories && tsc && vite build",
     "build:stories": "node scripts/build-stories.mjs",
     "build:dict": "node scripts/build-dict.mjs",
+    "test": "vitest run && node --test scripts/verb-parts.test.mjs",
     "preview": "vite preview"
   },
   "devDependencies": {
     "typescript": "~7.1.2",
-    "vite": "^8.4.5"
+    "vite": "^8.4.5",
+    "vitest": "^3.2.4"
   },
   "dependencies": {
     "@supabase/supabase-js": "^2.121.0",

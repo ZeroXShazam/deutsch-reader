@@ -16,7 +16,8 @@ import {
 import { listStories, getStory, progressPercent } from "./lib/stories";
 import { initAuth, onAuthChange, signInWithEmail, signInWithGitHub, signOut } from "./lib/auth";
 import { supabaseConfigured } from "./lib/supabase";
-import { loadDictionary, lookupWord, dictionaryLoadError } from "./lib/dict";
+import { loadDictionary, lookupWord, dictionaryLoadError, getDictionary } from "./lib/dict";
+import { tokenIsSeparableParticle } from "./lib/verb-resolve";
 import { tokenizeText, sentenceAround, normalizeForm } from "./lib/german";
 import { translatePhrase } from "./lib/translate";
 import { newVocabCard, scheduleAgain } from "./lib/srs";
@@ -168,7 +169,7 @@ async function renderReader(slug: string) {
         Highlight known / learning
       </label>
     </div>
-    <article class="card reader-body" id="reader">${renderReaderHtml(story.text, tokens)}</article>
+    <article class="card reader-body" id="reader">${renderReaderHtml(story.text, tokens, story.text)}</article>
     `
     ) + `<div id="popup-root"></div>`;
 
@@ -230,20 +231,27 @@ async function renderReader(slug: string) {
   });
 }
 
-function renderReaderHtml(text: string, tokens: ReturnType<typeof tokenizeText>) {
+function renderReaderHtml(text: string, tokens: ReturnType<typeof tokenizeText>, fullText: string) {
   let offset = 0;
   const highlight = true;
+  const d = getDictionary();
   return tokens
     .map((tok) => {
       if (tok.type === "space") return escapeHtml(tok.text);
-      const entry = lookupWord(tok.text, tokens.filter((t) => t.type === "word").map((t) => t.text), tok.index!);
+      const entry = lookupWord(
+        tok.text,
+        tokens.filter((t) => t.type === "word").map((t) => t.text),
+        tok.index!,
+        fullText
+      );
       const lemma = entry.entry?.l ?? tok.text;
+      const sepPart = d && tokenIsSeparableParticle(fullText, tok, d) ? " sep-particle" : "";
       const cls =
         highlight && knownLemmas.has(normalizeForm(lemma))
-          ? "w known"
+          ? `w known${sepPart}`
           : highlight && vocabCache.some((c) => normalizeForm(c.lemma) === normalizeForm(lemma))
-            ? "w unknown"
-            : "w";
+            ? `w unknown${sepPart}`
+            : `w${sepPart}`;
       const start = text.indexOf(tok.text, offset);
       offset = start >= 0 ? start + tok.text.length : offset;
       return `<span class="${cls}" data-i="${tok.index}" data-o="${start >= 0 ? start : 0}">${escapeHtml(tok.text)}</span>`;
@@ -253,7 +261,7 @@ function renderReaderHtml(text: string, tokens: ReturnType<typeof tokenizeText>)
 
 async function showWordPopup(word: string, wordIndex: number, story: Story, ev: MouseEvent) {
   const allWords = tokenizeText(story.text).filter((t) => t.type === "word").map((t) => t.text);
-  const result = lookupWord(word, allWords, wordIndex);
+  const result = lookupWord(word, allWords, wordIndex, story.text);
   const offset = (ev.target as HTMLElement).dataset.o
     ? Number((ev.target as HTMLElement).dataset.o)
   : story.text.indexOf(word);
@@ -263,7 +271,7 @@ async function showWordPopup(word: string, wordIndex: number, story: Story, ev: 
 
 async function showPhrasePopup(slice: string[], startIdx: number, story: Story, ev: MouseEvent) {
   const allWords = tokenizeText(story.text).filter((t) => t.type === "word").map((t) => t.text);
-  const results = slice.map((w, i) => lookupWord(w, allWords, startIdx + i));
+  const results = slice.map((w, i) => lookupWord(w, allWords, startIdx + i, story.text));
   const phrase = slice.join(" ");
   const offset = story.text.indexOf(phrase);
   const sentence = sentenceAround(story.text, offset >= 0 ? offset : 0);

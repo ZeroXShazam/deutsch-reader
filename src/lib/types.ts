@@ -7,6 +7,7 @@ export type DictEntry = {
   p?: string[];
   sep?: boolean;
   sp?: string;
+  rfl?: boolean;
 };
 
 export type Dictionary = {

@@ -17,6 +17,7 @@ import { createGunzip } from "node:zlib";
 import { execSync } from "node:child_process";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { buildVerbParts } from "./verb-parts-shared.mjs";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const DATA_DIR = path.join(__dirname, "data");
@@ -25,9 +26,9 @@ const KAIKKI_URL =
   "https://kaikki.org/dictionary/German/kaikki.org-dictionary-German.jsonl";
 
 const SEPARABLE_PREFIXES = new Set([
-  "ab", "an", "auf", "aus", "bei", "da", "dabei", "dar", "ein", "fest", "fort", "her",
-  "hin", "los", "mit", "nach", "statt", "teil", "um", "unter", "ver", "vor", "weg",
-  "weiter", "wieder", "zu", "zurück", "zusammen",
+  "ab", "an", "auf", "aus", "bei", "da", "dabei", "dar", "durch", "ein", "fest", "fort", "her",
+  "hin", "los", "mit", "nach", "statt", "teil", "um", "über", "ueber", "unter", "ver", "vor", "weg",
+  "weiter", "wieder", "zu", "zurück", "zurueck", "zusammen",
 ]);
 
 /** @type {Record<string, object>} */
@@ -86,36 +87,6 @@ function pickPlural(entry) {
   return null;
 }
 
-function verbParts(entry, lemma) {
-  const inf = lemma;
-  let pret = null;
-  let perf = null;
-  for (const f of entry.forms || []) {
-    const tags = f.tags || [];
-    if (tags.includes("past") && !tags.includes("participle") && f.form) pret = f.form;
-    if (tags.includes("participle") && tags.includes("perfect") && f.form)
-      perf = f.form;
-  }
-  if (!pret || !perf) {
-    for (const h of entry.head_templates || []) {
-      if (h.name?.startsWith("de-verb") && h.args) {
-        if (!pret && h.args["2"]) pret = h.args["2"];
-        if (!perf && h.args["3"]) perf = h.args["3"];
-      }
-    }
-  }
-  const aux =
-    (entry.forms || []).find(
-      (f) =>
-        f.tags?.includes("participle") &&
-        f.tags?.includes("perfect") &&
-        f.tags?.includes("auxiliary")
-    )?.form || "haben";
-  const part = perf || "—";
-  const perfPhrase = part.startsWith("ge") ? `ist ${part}` : `${aux} ${part}`;
-  return [inf, pret || "—", perfPhrase];
-}
-
 function isSeparableVerb(entry) {
   for (const h of entry.head_templates || []) {
     if (h.name === "de-verb" && h.args?.["3"] === "sep") return true;
@@ -138,9 +109,14 @@ function addForm(surface, data) {
     forms[key] = data;
     return;
   }
-  // prefer noun/verb over other
   const rank = { n: 3, v: 2, a: 1, o: 0 };
-  if ((rank[data.t] ?? 0) > (rank[existing.t] ?? 0)) forms[key] = data;
+  if ((rank[data.t] ?? 0) > (rank[existing.t] ?? 0)) {
+    forms[key] = data;
+    return;
+  }
+  if (existing.t === "v" && data.t === "v" && existing.l !== data.l) {
+    return;
+  }
 }
 
 function processEntry(entry) {
@@ -167,19 +143,12 @@ function processEntry(entry) {
     if (art) addForm(`${art} ${lemma}`, data);
   } else if (pos === "verb") {
     const sep = isSeparableVerb(entry);
-    const parts = verbParts(entry, lemma);
-    const data = { t: "v", l: lemma, p: parts, sep: sep || undefined };
+    const parts = buildVerbParts(entry, lemma);
+    const rfl = (entry.forms || []).some((f) => f.form === "sich" || (f.tags || []).includes("reflexive"));
+    const data = { t: "v", l: lemma, p: parts, sep: sep || undefined, rfl: rfl || undefined };
     addForm(lemma, data);
     for (const f of entry.forms || []) {
       if (f.form) addForm(f.form, data);
-    }
-    if (sep) {
-      for (const p of SEPARABLE_PREFIXES) {
-        if (lemma.toLowerCase().startsWith(p)) {
-          const stem = lemma.slice(p.length);
-          if (stem) addForm(stem, { ...data, sp: p });
-        }
-      }
     }
   } else if (pos === "adj" || pos === "adv") {
     const data = { t: pos === "adj" ? "a" : "o", l: lemma };

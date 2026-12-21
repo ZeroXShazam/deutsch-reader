@@ -1,6 +1,6 @@
 export const SEP_PREFIXES = [
-  "ab", "an", "auf", "aus", "bei", "da", "dabei", "dar", "ein", "fest", "fort", "her",
-  "hin", "los", "mit", "nach", "statt", "teil", "um", "unter", "ver", "vor", "weg",
+  "ab", "an", "auf", "aus", "bei", "da", "dabei", "dar", "durch", "ein", "fest", "fort", "her",
+  "hin", "los", "mit", "nach", "statt", "teil", "um", "über", "unter", "ver", "vor", "weg",
   "weiter", "wieder", "zu", "zurück", "zusammen",
 ];
 

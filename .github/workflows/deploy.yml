@@ -33,6 +33,8 @@ jobs:
 
       - run: npm ci
 
+      - run: npm test
+
       - name: Build German dictionary (Kaikki / Wiktionary)
         run: npm run build:dict
 
