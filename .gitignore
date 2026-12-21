@@ -1,0 +1,10 @@
+node_modules
+dist
+docs
+.DS_Store
+*.local
+scripts/data/kaikki-de.jsonl
+scripts/data/build-dict.log
+public/data/dict.json
+.env
+.env.*
