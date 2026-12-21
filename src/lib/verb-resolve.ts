@@ -36,21 +36,7 @@ function wordEndsClause(word: string): boolean {
   return CLOSING_QUOTE_RE.test(word);
 }
 
-export function clauseWordStrings(
-  text: string,
-  wordIndex: number
-): { words: string[]; verbIndex: number } {
-  const tokens = tokenizeText(text);
-  const wordTokens = tokens.filter((t) => t.type === "word");
-  const positions = wordTokens.map((t) => ({
-    text: t.text,
-    norm: normalizeForm(t.text),
-    index: t.index!,
-  }));
-  const vi = positions.findIndex((p) => p.index === wordIndex);
-  if (vi < 0) return { words: positions.map((p) => p.text), verbIndex: 0 };
-
-  const idxInFull = tokens.findIndex((t) => t.type === "word" && t.index === wordIndex);
+function clauseBounds(tokens: ReturnType<typeof tokenizeText>, idxInFull: number): [number, number] {
   let clauseStart = 0;
   for (let i = idxInFull; i >= 0; i--) {
     const sp = tokens[i];
@@ -67,7 +53,6 @@ export function clauseWordStrings(
       break;
     }
   }
-
   let clauseEnd = tokens.length;
   for (let i = idxInFull; i < tokens.length; i++) {
     const sp = tokens[i];
@@ -80,7 +65,75 @@ export function clauseWordStrings(
       break;
     }
   }
+  return [clauseStart, clauseEnd];
+}
 
+export function getClauseGlobalIndices(
+  text: string,
+  wordIndex: number
+): { clauseWords: string[]; globalIndices: number[]; clickedClauseIdx: number } {
+  const tokens = tokenizeText(text);
+  const idxInFull = tokens.findIndex((t) => t.type === "word" && t.index === wordIndex);
+  if (idxInFull < 0) return { clauseWords: [], globalIndices: [], clickedClauseIdx: 0 };
+  const [clauseStart, clauseEnd] = clauseBounds(tokens, idxInFull);
+  const clauseTokens = tokens.slice(clauseStart, clauseEnd);
+  const clauseWords: string[] = [];
+  const globalIndices: number[] = [];
+  for (const t of clauseTokens) {
+    if (t.type === "word") {
+      clauseWords.push(t.text);
+      globalIndices.push(t.index!);
+    }
+  }
+  const clickedClauseIdx = globalIndices.indexOf(wordIndex);
+  return { clauseWords, globalIndices, clickedClauseIdx };
+}
+
+export function highlightIndicesForWord(
+  fullText: string,
+  tokenIndex: number,
+  d: Dictionary
+): { indices: number[]; rubyIndex: number } {
+  const { clauseWords, globalIndices, clickedClauseIdx } = getClauseGlobalIndices(
+    fullText,
+    tokenIndex
+  );
+  if (clickedClauseIdx < 0) return { indices: [tokenIndex], rubyIndex: tokenIndex };
+
+  let verbClauseIdx = clickedClauseIdx;
+  const surface = clauseWords[clickedClauseIdx];
+  if (isParticleWord(surface)) {
+    verbClauseIdx = findVerbIndexForParticle(clauseWords, clickedClauseIdx, d);
+  }
+
+  const particle = findParticleInClause(clauseWords, verbClauseIdx, d);
+  if (!particle) {
+    return { indices: [tokenIndex], rubyIndex: tokenIndex };
+  }
+  const pClauseIdx = clauseWords.findIndex(
+    (w) => normalizeForm(cleanClauseWord(w)) === normalizeForm(cleanClauseWord(particle))
+  );
+  if (pClauseIdx < 0) return { indices: [tokenIndex], rubyIndex: tokenIndex };
+  const indices = [globalIndices[verbClauseIdx], globalIndices[pClauseIdx]];
+  return { indices, rubyIndex: globalIndices[verbClauseIdx] };
+}
+
+export function clauseWordStrings(
+  text: string,
+  wordIndex: number
+): { words: string[]; verbIndex: number } {
+  const tokens = tokenizeText(text);
+  const wordTokens = tokens.filter((t) => t.type === "word");
+  const positions = wordTokens.map((t) => ({
+    text: t.text,
+    norm: normalizeForm(t.text),
+    index: t.index!,
+  }));
+  const vi = positions.findIndex((p) => p.index === wordIndex);
+  if (vi < 0) return { words: positions.map((p) => p.text), verbIndex: 0 };
+
+  const idxInFull = tokens.findIndex((t) => t.type === "word" && t.index === wordIndex);
+  const [clauseStart, clauseEnd] = clauseBounds(tokens, idxInFull);
   const clauseTokens = tokens.slice(clauseStart, clauseEnd);
   const words = clauseTokens.filter((t) => t.type === "word").map((t) => t.text);
   const verbIndex = clauseTokens

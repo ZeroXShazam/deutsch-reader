@@ -17,8 +17,11 @@ import { listStories, getStory, progressPercent } from "./lib/stories";
 import { initAuth, onAuthChange, signInWithEmail, signInWithGitHub, signOut } from "./lib/auth";
 import { supabaseConfigured } from "./lib/supabase";
 import { loadDictionary, lookupWord, dictionaryLoadError, getDictionary } from "./lib/dict";
-import { tokenIsSeparableParticle } from "./lib/verb-resolve";
+import { highlightIndicesForWord } from "./lib/verb-resolve";
 import { tokenizeText, sentenceAround, normalizeForm } from "./lib/german";
+import { type SessionClick, findClickByIndex, indicesKey } from "./lib/reader-session";
+import { renderDeckHtml } from "./lib/reader-deck";
+import { escapeHtml } from "./lib/escape";
 import { lookupEnglish } from "./lib/lookup-english";
 import { translatePhrase } from "./lib/translate";
 import { newVocabCard, scheduleAgain } from "./lib/srs";
@@ -35,6 +38,9 @@ const app = document.querySelector<HTMLDivElement>("#app")!;
 let vocabCache: VocabCard[] = [];
 let knownLemmas = new Set<string>();
 let authEmail: string | null = null;
+let readerSession: SessionClick[] = [];
+let readerActiveId: string | null = null;
+let readerSlug: string | null = null;
 
 function parseRoute(): Route {
   const hash = location.hash.replace(/^#/, "") || "/";
@@ -147,95 +153,17 @@ async function renderLibrary() {
 
 let phraseAnchor: number | null = null;
 
-async function renderReader(slug: string) {
-  const story = await getStory(slug);
-  if (!story) {
-    navigate({ name: "library" });
-    return;
-  }
-  await refreshVocab();
-  const tokens = tokenizeText(story.text);
-  const words = tokens.filter((t) => t.type === "word").map((t) => t.text);
-
-  app.innerHTML =
-    shell(
-      "library",
-      story.title,
-      `
-    <div class="reader-toolbar">
-      <button type="button" class="btn secondary" id="back-lib">← Stories</button>
-      <span class="badge">Shift+click or drag to select a phrase</span>
-      <label style="display:flex;align-items:center;gap:0.35rem;margin:0">
-        <input type="checkbox" id="highlight-known" checked />
-        Highlight known / learning
-      </label>
-    </div>
-    <article class="card reader-body" id="reader">${renderReaderHtml(story.text, tokens, story.text)}</article>
-    `
-    ) + `<div id="popup-root"></div>`;
-
-  bindHeader("library");
-  bindAuthModal();
-  document.getElementById("back-lib")!.onclick = () => navigate({ name: "library" });
-
-  const reader = document.getElementById("reader")!;
-  const savedProgress = await getStoryProgress(slug);
-  if (savedProgress > 0) reader.scrollTop = savedProgress;
-  let progressTimer: ReturnType<typeof setTimeout> | null = null;
-  reader.addEventListener("scroll", () => {
-    if (progressTimer) clearTimeout(progressTimer);
-    progressTimer = setTimeout(() => {
-      void saveStoryProgress(slug, reader.scrollTop);
-    }, 400);
-  });
-  let dragStart: number | null = null;
-
-  reader.addEventListener("click", (e) => {
-    const t = e.target as HTMLElement;
-    if (!t.classList.contains("w")) return;
-    const idx = Number(t.dataset.i);
-    if (e.shiftKey && phraseAnchor !== null) {
-      const a = Math.min(phraseAnchor, idx);
-      const b = Math.max(phraseAnchor, idx);
-      const slice = words.slice(a, b + 1);
-      void showPhrasePopup(slice, a, story, e);
-      phraseAnchor = null;
-      return;
-    }
-    if (e.shiftKey) {
-      phraseAnchor = idx;
-      t.classList.add("selected");
-      return;
-    }
-    phraseAnchor = idx;
-    void showWordPopup(words[idx], idx, story, e);
-  });
-
-  reader.addEventListener("mousedown", (e) => {
-    const t = e.target as HTMLElement;
-    if (t.classList?.contains("w")) dragStart = Number(t.dataset.i);
-  });
-  reader.addEventListener("mouseup", (e) => {
-    if (dragStart === null) return;
-    const t = e.target as HTMLElement;
-    if (!t.classList?.contains("w")) {
-      dragStart = null;
-      return;
-    }
-    const end = Number(t.dataset.i);
-    if (end !== dragStart) {
-      const a = Math.min(dragStart, end);
-      const b = Math.max(dragStart, end);
-      void showPhrasePopup(words.slice(a, b + 1), a, story, e);
-    }
-    dragStart = null;
-  });
+function highlightInSentence(sentence: string, target: string): string {
+  const idx = sentence.indexOf(target);
+  if (idx < 0) return escapeHtml(sentence);
+  const before = escapeHtml(sentence.slice(0, idx));
+  const mid = escapeHtml(sentence.slice(idx, idx + target.length));
+  const after = escapeHtml(sentence.slice(idx + target.length));
+  return `${before}<mark class="ctx-hl">${mid}</mark>${after}`;
 }
 
 function renderReaderHtml(text: string, tokens: ReturnType<typeof tokenizeText>, fullText: string) {
   let offset = 0;
-  const highlight = true;
-  const d = getDictionary();
   return tokens
     .map((tok) => {
       if (tok.type === "space") return escapeHtml(tok.text);
@@ -246,104 +174,285 @@ function renderReaderHtml(text: string, tokens: ReturnType<typeof tokenizeText>,
         fullText
       );
       const lemma = entry.entry?.l ?? tok.text;
-      const sepPart = d && tokenIsSeparableParticle(fullText, tok, d) ? " sep-particle" : "";
-      const cls =
-        highlight && knownLemmas.has(normalizeForm(lemma))
-          ? `w known${sepPart}`
-          : highlight && vocabCache.some((c) => normalizeForm(c.lemma) === normalizeForm(lemma))
-            ? `w unknown${sepPart}`
-            : `w${sepPart}`;
+      const ln = normalizeForm(lemma);
+      let cls = "w";
+      if (knownLemmas.has(ln)) cls += " known";
+      else if (vocabCache.some((c) => normalizeForm(c.lemma) === ln && !c.known)) cls += " learning";
       const start = text.indexOf(tok.text, offset);
       offset = start >= 0 ? start + tok.text.length : offset;
-      return `<span class="${cls}" data-i="${tok.index}" data-o="${start >= 0 ? start : 0}">${escapeHtml(tok.text)}</span>`;
+      return `<span class="word-unit" data-i="${tok.index}">
+        <span class="ruby-slot"></span>
+        <span class="${cls}" data-i="${tok.index}" data-o="${start >= 0 ? start : 0}">${escapeHtml(tok.text)}</span>
+      </span>`;
     })
     .join("");
 }
 
-async function showWordPopup(word: string, wordIndex: number, story: Story, ev: MouseEvent) {
-  const allWords = tokenizeText(story.text).filter((t) => t.type === "word").map((t) => t.text);
-  const result = lookupWord(word, allWords, wordIndex, story.text);
-  const offset = (ev.target as HTMLElement).dataset.o
-    ? Number((ev.target as HTMLElement).dataset.o)
-  : story.text.indexOf(word);
-  const sentence = sentenceAround(story.text, offset);
-  await openPopup([result], sentence, story, ev.clientX, ev.clientY, undefined, wordIndex);
+function repaintReaderBody(story: Story) {
+  const tokens = tokenizeText(story.text);
+  const reader = document.getElementById("reader")!;
+  const scroll = reader.scrollTop;
+  reader.innerHTML = renderReaderHtml(story.text, tokens, story.text);
+  reader.scrollTop = scroll;
+  paintReaderAnnotations(reader);
 }
 
-async function showPhrasePopup(slice: string[], startIdx: number, story: Story, ev: MouseEvent) {
+function paintReaderAnnotations(reader: HTMLElement) {
+  reader.querySelectorAll(".word-unit").forEach((unit) => {
+    const el = unit as HTMLElement;
+    const i = Number(el.dataset.i);
+    const slot = el.querySelector(".ruby-slot") as HTMLElement;
+    const w = el.querySelector(".w") as HTMLElement;
+    slot.textContent = "";
+    el.classList.remove("has-ruby");
+    w.classList.remove("clicked", "deck-focus");
+
+    const click = findClickByIndex(readerSession, i);
+    if (click) {
+      w.classList.add("clicked");
+      if (click.id === readerActiveId) w.classList.add("deck-focus");
+      if (click.rubyIndex === i && click.shortEn) {
+        slot.textContent = click.shortEn;
+        el.classList.add("has-ruby");
+      }
+    }
+  });
+}
+
+function mountDeckPanel(story: Story) {
+  const deck = document.getElementById("reader-deck")!;
+  deck.innerHTML = renderDeckHtml(readerSession, readerActiveId, highlightInSentence);
+  deck.querySelectorAll("[data-deck-id]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      readerActiveId = (btn as HTMLElement).dataset.deckId!;
+      const click = readerSession.find((c) => c.id === readerActiveId);
+      if (click) {
+        scrollToWordIndex(click.rubyIndex);
+      }
+      paintReaderAnnotations(document.getElementById("reader")!);
+      mountDeckPanel(story);
+    });
+  });
+  document.getElementById("deck-mark-known")?.addEventListener("click", async () => {
+    const click = readerSession.find((c) => c.id === readerActiveId);
+    if (!click) return;
+    await persistVocab(click.primary, click.sentence, story.slug, true);
+    await refreshVocab();
+    repaintReaderBody(story);
+    mountDeckPanel(story);
+  });
+  document.getElementById("deck-remove")?.addEventListener("click", async () => {
+    const click = readerSession.find((c) => c.id === readerActiveId);
+    if (!click) return;
+    await removeSessionClick(click);
+    readerSession = readerSession.filter((c) => c.id !== click.id);
+    if (readerActiveId === click.id) readerActiveId = readerSession[0]?.id ?? null;
+    paintReaderAnnotations(document.getElementById("reader")!);
+    mountDeckPanel(story);
+  });
+  document.getElementById("deck-sheet-close")?.addEventListener("click", () => {
+    deck.classList.toggle("open");
+  });
+}
+
+function scrollToWordIndex(index: number) {
+  const reader = document.getElementById("reader");
+  const w = reader?.querySelector(`[data-i="${index}"].w`);
+  w?.scrollIntoView({ behavior: "smooth", block: "center" });
+}
+
+async function removeSessionClick(click: SessionClick) {
+  const card = click.vocabId
+    ? vocabCache.find((c) => c.id === click.vocabId)
+    : await vocabByLemma(click.lemma);
+  if (card) await deleteVocab(card.id, card.lemma);
+  await refreshVocab();
+}
+
+async function addSessionClick(click: SessionClick, story: Story) {
+  const card = await persistVocab(click.primary, click.sentence, story.slug, false);
+  click.vocabId = card.id;
+  readerSession = [click, ...readerSession.filter((c) => indicesKey(c.indices) !== indicesKey(click.indices))];
+  readerActiveId = click.id;
+  paintReaderAnnotations(document.getElementById("reader")!);
+  mountDeckPanel(story);
+  if (window.matchMedia("(max-width: 768px)").matches) {
+    document.getElementById("reader-deck")?.classList.add("open");
+  }
+}
+
+async function handleWordLookup(wordIndex: number, story: Story) {
+  const existing = findClickByIndex(readerSession, wordIndex);
+  if (existing) {
+    readerSession = readerSession.filter((c) => c.id !== existing.id);
+    await removeSessionClick(existing);
+    readerActiveId = readerSession[0]?.id ?? null;
+    paintReaderAnnotations(document.getElementById("reader")!);
+    mountDeckPanel(story);
+    return;
+  }
+
   const allWords = tokenizeText(story.text).filter((t) => t.type === "word").map((t) => t.text);
+  const word = allWords[wordIndex];
+  const d = getDictionary();
+  const { indices, rubyIndex } = d
+    ? highlightIndicesForWord(story.text, wordIndex, d)
+    : { indices: [wordIndex], rubyIndex: wordIndex };
+  const result = lookupWord(word, allWords, wordIndex, story.text);
+  const offsetEl = document.querySelector(`#reader .w[data-i="${wordIndex}"]`) as HTMLElement | null;
+  const offset = offsetEl?.dataset.o ? Number(offsetEl.dataset.o) : story.text.indexOf(word);
+  const sentence = sentenceAround(story.text, offset);
+  const fullEn = await lookupEnglish(
+    result.surface,
+    result.entry,
+    story.text,
+    wordIndex,
+    loadSettings().translateLang
+  );
+  const shortEn = fullEn.split(/[,;]/)[0]?.trim() || fullEn;
+
+  const click: SessionClick = {
+    id: crypto.randomUUID(),
+    indices,
+    rubyIndex,
+    shortEn,
+    fullEn,
+    results: [result],
+    sentence,
+    primary: { ...result, english: fullEn },
+    lemma: result.entry?.l ?? result.surface,
+  };
+  await addSessionClick(click, story);
+}
+
+async function handlePhraseLookup(startIdx: number, endIdx: number, story: Story) {
+  const indices: number[] = [];
+  for (let i = startIdx; i <= endIdx; i++) indices.push(i);
+  const key = indicesKey(indices);
+  const existing = readerSession.find((c) => indicesKey(c.indices) === key);
+  if (existing) {
+    readerSession = readerSession.filter((c) => c.id !== existing.id);
+    await removeSessionClick(existing);
+    readerActiveId = readerSession[0]?.id ?? null;
+    paintReaderAnnotations(document.getElementById("reader")!);
+    mountDeckPanel(story);
+    return;
+  }
+
+  const allWords = tokenizeText(story.text).filter((t) => t.type === "word").map((t) => t.text);
+  const slice = allWords.slice(startIdx, endIdx + 1);
   const results = slice.map((w, i) => lookupWord(w, allWords, startIdx + i, story.text));
   const phrase = slice.join(" ");
   const offset = story.text.indexOf(phrase);
   const sentence = sentenceAround(story.text, offset >= 0 ? offset : 0);
-  const en = await translatePhrase(phrase, loadSettings().translateLang);
-  if (en) results.forEach((r) => (r.english = en));
-  await openPopup(results, sentence, story, ev.clientX, ev.clientY, phrase, startIdx);
+  const fullEn = await translatePhrase(phrase, loadSettings().translateLang);
+  const shortEn = fullEn.split(/[,;]/)[0]?.trim() || fullEn;
+  const primary = { ...results[0], english: fullEn };
+
+  const click: SessionClick = {
+    id: crypto.randomUUID(),
+    indices,
+    rubyIndex: startIdx,
+    shortEn,
+    fullEn,
+    results,
+    phrase,
+    sentence,
+    primary,
+    lemma: primary.entry?.l ?? primary.surface,
+  };
+  await addSessionClick(click, story);
 }
 
-async function openPopup(
-  results: LookupResult[],
-  sentence: string,
-  story: Story,
-  x: number,
-  y: number,
-  phrase?: string,
-  tokenIndex = 0
-) {
-  const root = document.getElementById("popup-root")!;
-  const primary = results[0];
-  const en =
-    primary.english ||
-    (results.length === 1
-      ? await lookupEnglish(
-          primary.surface,
-          primary.entry,
-          story.text,
-          tokenIndex,
-          loadSettings().translateLang
-        )
-      : "");
-  const lines = results.map(
-    (r) =>
-      `<div><strong>${escapeHtml(r.surface)}</strong> → <span class="lemma">${escapeHtml(r.display)}</span></div>`
-  );
-  root.innerHTML = `
-    <div class="popup" role="dialog" style="left:${Math.min(x, window.innerWidth - 240)}px;top:${Math.min(y + 12, window.innerHeight - 200)}px">
-      <h3>${phrase ? escapeHtml(phrase) : escapeHtml(primary.surface)}</h3>
-      ${lines.join("")}
-      ${en ? `<p class="en">${escapeHtml(en)}</p>` : ""}
-      <p class="ctx">${escapeHtml(sentence)}</p>
-      <div class="popup-actions">
-        <button type="button" class="btn" id="save-vocab">Save word</button>
-        <button type="button" class="btn secondary" id="mark-known">Mark known</button>
-        <button type="button" class="btn secondary" id="close-popup">Close</button>
+async function renderReader(slug: string) {
+  const story = await getStory(slug);
+  if (!story) {
+    navigate({ name: "library" });
+    return;
+  }
+  if (readerSlug !== slug) {
+    readerSession = [];
+    readerActiveId = null;
+    readerSlug = slug;
+  }
+  await refreshVocab();
+  const tokens = tokenizeText(story.text);
+
+  app.innerHTML =
+    header("library", story.title) +
+    `
+    <main class="shell-main reader-page">
+      <div class="reader-layout">
+        <div class="reader-column">
+          <div class="reader-toolbar">
+            <button type="button" class="btn secondary" id="back-lib">← Stories</button>
+            <span class="badge">Shift+click or drag for phrases</span>
+            <button type="button" class="btn secondary" id="deck-sheet-open">Word deck</button>
+          </div>
+          <article class="card reader-body reader-annotated" id="reader">${renderReaderHtml(story.text, tokens, story.text)}</article>
+        </div>
+        <aside class="reader-deck card" id="reader-deck"></aside>
       </div>
-    </div>`;
-  const close = () => {
-    root.innerHTML = "";
-  };
-  document.getElementById("close-popup")!.onclick = close;
-  document.getElementById("save-vocab")!.onclick = async () => {
-    await persistVocab(primary, sentence, story.slug, false);
-    await refreshVocab();
-    close();
-    alert("Saved to vocabulary.");
-  };
-  document.getElementById("mark-known")!.onclick = async () => {
-    await persistVocab(primary, sentence, story.slug, true);
-    await refreshVocab();
-    close();
-    render();
-  };
-  setTimeout(() => {
-    document.addEventListener(
-      "click",
-      (e) => {
-        if (!(e.target as Element).closest(".popup")) close();
-      },
-      { once: true }
-    );
-  }, 0);
+    </main>`;
+
+  bindHeader("library");
+  bindAuthModal();
+  document.getElementById("back-lib")!.onclick = () => navigate({ name: "library" });
+  document.getElementById("deck-sheet-open")?.addEventListener("click", () => {
+    document.getElementById("reader-deck")?.classList.add("open");
+  });
+
+  mountDeckPanel(story);
+  paintReaderAnnotations(document.getElementById("reader")!);
+
+  const reader = document.getElementById("reader")!;
+  const savedProgress = await getStoryProgress(slug);
+  if (savedProgress > 0) reader.scrollTop = savedProgress;
+  let progressTimer: ReturnType<typeof setTimeout> | null = null;
+  reader.addEventListener("scroll", () => {
+    if (progressTimer) clearTimeout(progressTimer);
+    progressTimer = setTimeout(() => void saveStoryProgress(slug, reader.scrollTop), 400);
+  });
+
+  let dragStart: number | null = null;
+  reader.addEventListener("click", (e) => {
+    const t = (e.target as HTMLElement).closest(".w") as HTMLElement | null;
+    if (!t) return;
+    const idx = Number(t.dataset.i);
+    if (e.shiftKey && phraseAnchor !== null) {
+      const a = Math.min(phraseAnchor, idx);
+      const b = Math.max(phraseAnchor, idx);
+      void handlePhraseLookup(a, b, story);
+      phraseAnchor = null;
+      return;
+    }
+    if (e.shiftKey) {
+      phraseAnchor = idx;
+      return;
+    }
+    phraseAnchor = idx;
+    void handleWordLookup(idx, story);
+  });
+
+  reader.addEventListener("mousedown", (e) => {
+    const t = (e.target as HTMLElement).closest(".w");
+    if (t) dragStart = Number((t as HTMLElement).dataset.i);
+  });
+  reader.addEventListener("mouseup", (e) => {
+    if (dragStart === null) return;
+    const t = (e.target as HTMLElement).closest(".w") as HTMLElement | null;
+    if (!t) {
+      dragStart = null;
+      return;
+    }
+    const end = Number(t.dataset.i);
+    if (end !== dragStart) {
+      const a = Math.min(dragStart, end);
+      const b = Math.max(dragStart, end);
+      void handlePhraseLookup(a, b, story);
+    }
+    dragStart = null;
+  });
 }
 
 async function persistVocab(
@@ -351,7 +460,7 @@ async function persistVocab(
   sentence: string,
   storySlug: string,
   known: boolean
-) {
+): Promise<VocabCard> {
   const lemma = result.entry?.l ?? result.surface;
   const existing = await vocabByLemma(lemma);
   const card =
@@ -373,6 +482,7 @@ async function persistVocab(
     await markLemmaKnown(lemma);
   }
   await saveVocab(card);
+  return card;
 }
 
 async function renderVocab() {
@@ -540,14 +650,6 @@ function bindHeader(_active: Route["name"]) {
     saveSettings(s);
     applyTheme();
   };
-}
-
-function escapeHtml(s: string) {
-  return s
-    .replace(/&/g, "&amp;")
-    .replace(/</g, "&lt;")
-    .replace(/>/g, "&gt;")
-    .replace(/"/g, "&quot;");
 }
 
 async function render() {
