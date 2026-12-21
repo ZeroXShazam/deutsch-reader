@@ -20,7 +20,9 @@ The dictionary is built from [Kaikki.org](https://kaikki.org/dictionary/German/)
 ## Supabase setup (cloud sync)
 
 1. Create a [Supabase](https://supabase.com/) project.
-2. Run the migration in **`supabase/migrations/20251221180000_initial_sync.sql`**:
+2. Run migrations in order in **`supabase/migrations/`**:
+   - `20251221180000_initial_sync.sql` (vocab, known words, review state)
+   - **`20251221203000_reading_progress.sql`** (per-story progress by slug; replaces use of `texts` for uploads)
    - **Dashboard:** SQL → New query → paste the file → Run.
    - **Or CLI:** `supabase link` then `supabase db push` from this repo.
 3. **Authentication → URL configuration**
@@ -41,6 +43,10 @@ In **github.com/ZeroXShazam/deutsch-reader → Settings → Secrets and variable
 | `VITE_SUPABASE_ANON_KEY` | Supabase `anon` public key |
 
 The deploy workflow injects these at build time. Without them, the site still works locally only.
+
+### Adding stories (developers)
+
+See **[CONTENT.md](CONTENT.md)** — commit a new `content/stories/<slug>.md`; CI runs `npm run build:stories` before each deploy.
 
 ### Local development with Supabase
 
@@ -114,8 +120,8 @@ Then set Pages source to the `docs/` folder on `main`.
 
 ## Privacy & limits
 
-- Logged out: data stays in the browser except **MyMemory** translation requests and **URL import** fetches you trigger.
-- Logged in: library, progress, known words, and review data sync to **your Supabase project** (RLS: each user sees only their rows).
+- Logged out: data stays in the browser except **MyMemory** translation requests.
+- Logged in: reading progress, known words, vocabulary, and review data sync to **your Supabase project** (RLS: each user sees only their rows). Story text is static in the repo, not uploaded by users.
 - MyMemory has fair-use rate limits; heavy use may be throttled.
 
 ## License
