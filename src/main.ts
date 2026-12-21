@@ -3,6 +3,7 @@ import {
   listBooks,
   getBook,
   saveBook,
+  saveBookProgress,
   deleteBook,
   listVocab,
   saveVocab,
@@ -12,7 +13,11 @@ import {
   saveSettings,
   newId,
   deleteVocab,
+  listKnownLemmas,
+  markLemmaKnown,
 } from "./lib/db";
+import { initAuth, onAuthChange, signInWithEmail, signInWithGitHub, signOut } from "./lib/auth";
+import { supabaseConfigured } from "./lib/supabase";
 import { loadDictionary, lookupWord, dictionaryLoadError } from "./lib/dict";
 import { tokenizeText, sentenceAround, normalizeForm } from "./lib/german";
 import { translatePhrase } from "./lib/translate";
@@ -35,6 +40,7 @@ type Route =
 const app = document.querySelector<HTMLDivElement>("#app")!;
 let vocabCache: VocabCard[] = [];
 let knownLemmas = new Set<string>();
+let authEmail: string | null = null;
 
 function parseRoute(): Route {
   const hash = location.hash.replace(/^#/, "") || "/";
@@ -54,9 +60,8 @@ function navigate(route: Route) {
 
 async function refreshVocab() {
   vocabCache = await listVocab();
-  knownLemmas = new Set(
-    vocabCache.filter((c) => c.known).map((c) => normalizeForm(c.lemma))
-  );
+  const known = await listKnownLemmas();
+  knownLemmas = new Set(known);
 }
 
 function applyTheme() {
@@ -80,6 +85,7 @@ function header(active: Route["name"], title: string) {
           )
           .join("")}
       </nav>
+      <button type="button" class="btn secondary" id="account-btn" title="Account / sync">${authEmail ? "☁" : "○"}</button>
       <button type="button" class="btn secondary" id="theme-toggle" title="Toggle theme">◐</button>
     </header>`;
 }
@@ -96,6 +102,7 @@ async function renderLibrary() {
     "DeutschLesen",
     `
     ${dictErr ? `<p class="hint">Dictionary: ${dictErr}. Run <code>npm run build:dict</code> to generate data.</p>` : `<p class="hint">Dictionary loaded. Click any word while reading for lemma + translation.</p>`}
+    <p class="hint">${authEmail ? `Signed in as ${escapeHtml(authEmail)} — library & vocab sync to Supabase.` : supabaseConfigured ? "Offline / local only until you sign in (☁)." : "Cloud sync not configured in this build (local only)."}</p>
     <section class="card">
       <h2 style="margin-top:0">Add text</h2>
       <div class="form-row">
@@ -142,6 +149,7 @@ async function renderLibrary() {
     </section>`
   );
   bindHeader("library");
+  bindAuthModal();
   document.getElementById("save-paste")!.onclick = async () => {
     const text = (document.getElementById("paste-input") as HTMLTextAreaElement).value.trim();
     if (!text) return;
@@ -218,9 +226,20 @@ async function renderReader(id: string) {
     ) + `<div id="popup-root"></div>`;
 
   bindHeader("library");
+  bindAuthModal();
   document.getElementById("back-lib")!.onclick = () => navigate({ name: "library" });
 
   const reader = document.getElementById("reader")!;
+  if (book.progressChar && book.progressChar > 0) {
+    reader.scrollTop = book.progressChar;
+  }
+  let progressTimer: ReturnType<typeof setTimeout> | null = null;
+  reader.addEventListener("scroll", () => {
+    if (progressTimer) clearTimeout(progressTimer);
+    progressTimer = setTimeout(() => {
+      void saveBookProgress(book, reader.scrollTop);
+    }, 400);
+  });
   let dragStart: number | null = null;
 
   reader.addEventListener("click", (e) => {
@@ -386,7 +405,10 @@ async function persistVocab(
   card.display = result.display;
   card.sentence = sentence;
   card.known = known;
-  if (known) card.due = Date.now() + 365 * 86400000;
+  if (known) {
+    card.due = Date.now() + 365 * 86400000;
+    await markLemmaKnown(lemma);
+  }
   await saveVocab(card);
 }
 
@@ -414,7 +436,7 @@ async function renderVocab() {
             <td>${escapeHtml(c.word)}</td>
             <td>${escapeHtml(c.display)}</td>
             <td>${c.known ? "Known" : `Due ${new Date(c.due).toLocaleDateString()}`}</td>
-            <td><button type="button" class="btn secondary danger" data-rm="${c.id}">×</button></td>
+            <td><button type="button" class="btn secondary danger" data-rm="${c.id}" data-lemma="${escapeHtml(c.lemma)}">×</button></td>
           </tr>`
           )
           .join("")}
@@ -423,13 +445,15 @@ async function renderVocab() {
     </section>`
   );
   bindHeader("vocab");
+  bindAuthModal();
   document.getElementById("export-csv")!.onclick = () =>
     downloadText("deutsch-lesen-vocab.csv", vocabToCsv(vocabCache), "text/csv");
   document.getElementById("export-anki")!.onclick = () =>
     downloadText("deutsch-lesen-anki.txt", vocabToAnki(vocabCache), "text/tab-separated-values");
   app.querySelectorAll("[data-rm]").forEach((el) => {
     el.addEventListener("click", async () => {
-      await deleteVocab((el as HTMLElement).dataset.rm!);
+      const btn = el as HTMLElement;
+      await deleteVocab(btn.dataset.rm!, btn.dataset.lemma);
       render();
     });
   });
@@ -474,6 +498,7 @@ async function renderReview() {
     </section>`
   );
   bindHeader("review");
+  bindAuthModal();
   document.getElementById("reveal")?.addEventListener("click", () => {
     reviewShown = true;
     renderReview();
@@ -486,6 +511,53 @@ async function renderReview() {
       reviewCard = null;
       render();
     });
+  });
+}
+
+function bindAuthModal() {
+  document.getElementById("account-btn")?.addEventListener("click", showAuthModal);
+}
+
+function showAuthModal() {
+  const existing = document.getElementById("auth-modal");
+  if (existing) existing.remove();
+  const root = document.createElement("div");
+  root.id = "auth-modal";
+  root.innerHTML = `
+    <div class="popup auth-popup" role="dialog">
+      <h3>Cloud sync</h3>
+      ${
+        authEmail
+          ? `<p class="hint">Signed in as <strong>${escapeHtml(authEmail)}</strong></p>
+             <button type="button" class="btn secondary" id="auth-signout">Sign out</button>`
+          : supabaseConfigured
+            ? `<p class="hint">Sign in to sync your library, progress, known words, and flashcards across devices. Local data merges into your account on first login.</p>
+               <div class="form-row">
+                 <label for="auth-email">Email (magic link)</label>
+                 <input type="text" id="auth-email" placeholder="you@example.com" autocomplete="email" />
+               </div>
+               <button type="button" class="btn" id="auth-email-btn">Send magic link</button>
+               <button type="button" class="btn secondary" id="auth-github-btn">Continue with GitHub</button>`
+            : `<p class="hint">Supabase is not configured in this build.</p>`
+      }
+      <p class="auth-msg hint" id="auth-msg"></p>
+      <button type="button" class="btn secondary" id="auth-close">Close</button>
+    </div>`;
+  document.body.appendChild(root);
+  document.getElementById("auth-close")!.onclick = () => root.remove();
+  document.getElementById("auth-signout")?.addEventListener("click", async () => {
+    await signOut();
+    root.remove();
+  });
+  document.getElementById("auth-email-btn")?.addEventListener("click", async () => {
+    const email = (document.getElementById("auth-email") as HTMLInputElement).value;
+    const res = await signInWithEmail(email);
+    const msg = document.getElementById("auth-msg")!;
+    msg.textContent = res.message;
+  });
+  document.getElementById("auth-github-btn")?.addEventListener("click", async () => {
+    const res = await signInWithGitHub();
+    if (!res.ok) document.getElementById("auth-msg")!.textContent = res.message;
   });
 }
 
@@ -524,9 +596,22 @@ async function render() {
 }
 
 window.addEventListener("hashchange", () => render());
+window.addEventListener("dl-auth-changed", () => {
+  void refreshVocab().then(() => render());
+});
+
+onAuthChange((state) => {
+  authEmail = state.email;
+});
 
 (async () => {
   applyTheme();
+  const url = new URL(window.location.href);
+  if (url.searchParams.has("code")) {
+    history.replaceState(null, "", url.pathname + url.hash);
+  }
+  const authState = await initAuth();
+  authEmail = authState.email;
   await loadDictionary();
   await refreshVocab();
   await render();

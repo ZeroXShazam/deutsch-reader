@@ -21,6 +21,8 @@ export type Book = {
   createdAt: number;
   updatedAt: number;
   source?: string;
+  /** Character offset for reading progress (synced to Supabase). */
+  progressChar?: number;
 };
 
 export type VocabCard = {

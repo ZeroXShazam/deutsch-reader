@@ -1,8 +1,10 @@
 # DeutschLesen
 
-A Readlang-style **German reading app** that runs entirely in the browser: paste or import texts, click words for **article + plural** noun lemmas and full **verb principal parts**, build a vocabulary list with sentence context, and review with simple spaced repetition. No backend, no accounts.
+A Readlang-style **German reading app** that runs entirely in the browser: paste or import texts, click words for **article + plural** noun lemmas and full **verb principal parts**, build a vocabulary list with sentence context, and review with simple spaced repetition.
 
-Data stays on your device (IndexedDB + localStorage). The dictionary is built from [Kaikki.org](https://kaikki.org/dictionary/German/) (Wiktionary). Phrase translation uses the free [MyMemory](https://mymemory.translated.net/) API.
+**Offline-first:** everything works logged out with IndexedDB + localStorage. **Optional cloud sync** via Supabase (magic-link email or GitHub sign-in) merges your local library, reading progress, known words, and flashcard state on first login.
+
+The dictionary is built from [Kaikki.org](https://kaikki.org/dictionary/German/) (Wiktionary). Phrase translation uses the free [MyMemory](https://mymemory.translated.net/) API.
 
 ## Features
 
@@ -13,6 +15,41 @@ Data stays on your device (IndexedDB + localStorage). The dictionary is built fr
 - **Flashcards** — lightweight SM-2-style scheduling
 - **Highlighting** — known vs learning words in the reader
 - **Dark mode** — system / light / dark (header toggle)
+- **Cloud sync (optional)** — Supabase auth + sync across devices (☁ in the header)
+
+## Supabase setup (cloud sync)
+
+1. Create a [Supabase](https://supabase.com/) project.
+2. Run the migration in **`supabase/migrations/20251221180000_initial_sync.sql`**:
+   - **Dashboard:** SQL → New query → paste the file → Run.
+   - **Or CLI:** `supabase link` then `supabase db push` from this repo.
+3. **Authentication → URL configuration**
+   - **Site URL:** `https://zeroxshazam.github.io/deutsch-reader/`
+   - **Redirect URLs:** add `https://zeroxshazam.github.io/deutsch-reader/` (and `http://127.0.0.1:4318/` for local dev).
+4. **Authentication → Providers**
+   - Enable **Email** (magic link).
+   - Optional: enable **GitHub** and enter your GitHub OAuth app credentials.
+5. **Project Settings → API** — copy **Project URL** and the **`anon` public** key (never commit or expose the `service_role` key).
+
+### GitHub Actions secrets
+
+In **github.com/ZeroXShazam/deutsch-reader → Settings → Secrets and variables → Actions**, add:
+
+| Secret name | Value |
+|-------------|--------|
+| `VITE_SUPABASE_URL` | Supabase Project URL |
+| `VITE_SUPABASE_ANON_KEY` | Supabase `anon` public key |
+
+The deploy workflow injects these at build time. Without them, the site still works locally only.
+
+### Local development with Supabase
+
+Copy `.env.example` to `.env.local` and set the same two variables, then:
+
+```bash
+npm ci
+npm run dev
+```
 
 ## Local development
 
@@ -77,9 +114,8 @@ Then set Pages source to the `docs/` folder on `main`.
 
 ## Privacy & limits
 
-- Texts and vocabulary never leave your browser except:
-  - **MyMemory** requests when translating words/phrases
-  - **URL import** when you explicitly fetch an article
+- Logged out: data stays in the browser except **MyMemory** translation requests and **URL import** fetches you trigger.
+- Logged in: library, progress, known words, and review data sync to **your Supabase project** (RLS: each user sees only their rows).
 - MyMemory has fair-use rate limits; heavy use may be throttled.
 
 ## License
