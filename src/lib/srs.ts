@@ -29,7 +29,7 @@ export function scheduleAgain(card: VocabCard, quality: 0 | 1 | 2 | 3 | 4 | 5): 
 }
 
 export function newVocabCard(
-  partial: Pick<VocabCard, "word" | "lemma" | "display" | "sentence" | "bookId" | "id">
+  partial: Pick<VocabCard, "word" | "lemma" | "display" | "sentence" | "storySlug" | "id">
 ): VocabCard {
   const now = Date.now();
   return {

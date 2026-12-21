@@ -1,12 +1,12 @@
 import { openDB, type DBSchema, type IDBPDatabase } from "idb";
-import type { Book, VocabCard, AppSettings } from "./types";
+import type { VocabCard, AppSettings, ReadingProgress } from "./types";
 
 export type LocalDb = IDBPDatabase<DeutschLesenDB>;
 
 interface DeutschLesenDB extends DBSchema {
-  books: {
+  progress: {
     key: string;
-    value: Book;
+    value: ReadingProgress;
     indexes: { "by-updated": number };
   };
   vocab: {
@@ -29,17 +29,19 @@ let dbP: Promise<LocalDb> | null = null;
 
 export function getDb() {
   if (!dbP) {
-    dbP = openDB<DeutschLesenDB>("deutsch-lesen", 2, {
-      upgrade(db, oldVersion) {
-        if (oldVersion < 1) {
-          const books = db.createObjectStore("books", { keyPath: "id" });
-          books.createIndex("by-updated", "updatedAt");
+    dbP = openDB<DeutschLesenDB>("deutsch-lesen", 3, {
+      upgrade(db) {
+        if (!db.objectStoreNames.contains("vocab")) {
           const vocab = db.createObjectStore("vocab", { keyPath: "id" });
           vocab.createIndex("by-due", "due");
           vocab.createIndex("by-lemma", "lemma");
         }
-        if (oldVersion < 2 && !db.objectStoreNames.contains("knownWords")) {
+        if (!db.objectStoreNames.contains("knownWords")) {
           db.createObjectStore("knownWords", { keyPath: "lemma" });
+        }
+        if (!db.objectStoreNames.contains("progress")) {
+          const progress = db.createObjectStore("progress", { keyPath: "slug" });
+          progress.createIndex("by-updated", "updatedAt");
         }
       },
     });
@@ -47,25 +49,19 @@ export function getDb() {
   return dbP;
 }
 
-export async function listBooksLocal(): Promise<Book[]> {
+export async function getProgressLocal(slug: string): Promise<ReadingProgress | undefined> {
   const db = await getDb();
-  const all = await db.getAllFromIndex("books", "by-updated");
-  return all.reverse();
+  return db.get("progress", slug);
 }
 
-export async function putBookLocal(book: Book): Promise<void> {
+export async function putProgressLocal(p: ReadingProgress): Promise<void> {
   const db = await getDb();
-  await db.put("books", book);
+  await db.put("progress", p);
 }
 
-export async function getBookLocal(id: string): Promise<Book | undefined> {
+export async function listProgressLocal(): Promise<ReadingProgress[]> {
   const db = await getDb();
-  return db.get("books", id);
-}
-
-export async function deleteBookLocal(id: string): Promise<void> {
-  const db = await getDb();
-  await db.delete("books", id);
+  return db.getAll("progress");
 }
 
 export async function listVocabLocal(): Promise<VocabCard[]> {

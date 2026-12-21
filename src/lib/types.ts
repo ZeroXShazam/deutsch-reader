@@ -14,15 +14,27 @@ export type Dictionary = {
   forms: Record<string, DictEntry>;
 };
 
-export type Book = {
-  id: string;
+export type Story = {
+  slug: string;
   title: string;
+  level: "A1" | "A2" | "B1" | "B2" | "C1" | "C2";
+  author: string | null;
+  source: string | null;
+  tags: string[];
+  cover: string | null;
+  order: number;
   text: string;
-  createdAt: number;
+};
+
+export type StoryIndex = {
+  v: number;
+  stories: Story[];
+};
+
+export type ReadingProgress = {
+  slug: string;
+  progressChar: number;
   updatedAt: number;
-  source?: string;
-  /** Character offset for reading progress (synced to Supabase). */
-  progressChar?: number;
 };
 
 export type VocabCard = {
@@ -31,7 +43,7 @@ export type VocabCard = {
   lemma: string;
   display: string;
   sentence: string;
-  bookId: string;
+  storySlug: string;
   createdAt: number;
   due: number;
   interval: number;

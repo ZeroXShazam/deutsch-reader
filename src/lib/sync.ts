@@ -1,13 +1,13 @@
 import { normalizeForm } from "./german";
-import type { Book, VocabCard } from "./types";
+import type { VocabCard, ReadingProgress } from "./types";
 import { supabase, supabaseConfigured } from "./supabase";
 import {
-  listBooksLocal,
   listVocabLocal,
   listKnownLemmasLocal,
-  putBookLocal,
   putVocabLocal,
   addKnownLemmaLocal,
+  listProgressLocal,
+  putProgressLocal,
 } from "./db-local";
 
 function syncKey(userId: string): string {
@@ -35,31 +35,42 @@ export async function mergeLocalWithCloud(userId: string): Promise<void> {
     return;
   }
 
-  const [localBooks, localVocab, localKnown] = await Promise.all([
-    listBooksLocal(),
+  const [localProgress, localVocab, localKnown] = await Promise.all([
+    listProgressLocal(),
     listVocabLocal(),
     listKnownLemmasLocal(),
   ]);
 
-  const { data: remoteBooks } = await supabase.from("texts").select("*").eq("user_id", userId);
+  const { data: remoteProgress } = await supabase
+    .from("reading_progress")
+    .select("*")
+    .eq("user_id", userId);
   const { data: remoteVocab } = await supabase.from("vocab").select("*").eq("user_id", userId);
   const { data: remoteKnown } = await supabase.from("known_words").select("*").eq("user_id", userId);
   const { data: remoteReview } = await supabase.from("review_state").select("*").eq("user_id", userId);
 
-  const bookByClient = new Map((remoteBooks ?? []).map((r) => [r.client_id as string, r]));
-  for (const book of localBooks) {
-    const remote = bookByClient.get(book.id);
-    const updatedAt = book.updatedAt;
+  const progressBySlug = new Map((remoteProgress ?? []).map((r) => [r.story_slug as string, r]));
+  for (const local of localProgress) {
+    const remote = progressBySlug.get(local.slug);
     const remoteMs = remote ? new Date(remote.updated_at as string).getTime() : 0;
-    if (!remote || updatedAt >= remoteMs) {
-      await upsertText(userId, book);
+    if (!remote || local.updatedAt >= remoteMs) {
+      await upsertProgress(userId, local);
     } else {
-      await putBookLocal(remoteToBook(remote));
+      await putProgressLocal({
+        slug: remote.story_slug as string,
+        progressChar: remote.progress_char as number,
+        updatedAt: remoteMs,
+      });
     }
   }
-  for (const r of remoteBooks ?? []) {
-    if (!localBooks.some((b) => b.id === r.client_id)) {
-      await putBookLocal(remoteToBook(r));
+  for (const r of remoteProgress ?? []) {
+    const slug = r.story_slug as string;
+    if (!localProgress.some((p) => p.slug === slug)) {
+      await putProgressLocal({
+        slug,
+        progressChar: r.progress_char as number,
+        updatedAt: new Date(r.updated_at as string).getTime(),
+      });
     }
   }
 
@@ -89,16 +100,27 @@ export async function mergeLocalWithCloud(userId: string): Promise<void> {
 
 export async function pullCloudToLocal(userId: string): Promise<void> {
   if (!supabase) return;
-  const { data: remoteBooks } = await supabase.from("texts").select("*").eq("user_id", userId);
+  const { data: remoteProgress } = await supabase
+    .from("reading_progress")
+    .select("*")
+    .eq("user_id", userId);
   const { data: remoteVocab } = await supabase.from("vocab").select("*").eq("user_id", userId);
   const { data: remoteKnown } = await supabase.from("known_words").select("*").eq("user_id", userId);
   const { data: remoteReview } = await supabase.from("review_state").select("*").eq("user_id", userId);
 
-  for (const r of remoteBooks ?? []) {
-    const local = (await listBooksLocal()).find((b) => b.id === r.client_id);
+  for (const r of remoteProgress ?? []) {
+    const slug = r.story_slug as string;
     const remoteMs = new Date(r.updated_at as string).getTime();
-    if (!local || remoteMs > local.updatedAt) await putBookLocal(remoteToBook(r));
+    const local = (await listProgressLocal()).find((p) => p.slug === slug);
+    if (!local || remoteMs > local.updatedAt) {
+      await putProgressLocal({
+        slug,
+        progressChar: r.progress_char as number,
+        updatedAt: remoteMs,
+      });
+    }
   }
+
   const reviewByLemma = new Map(
     (remoteReview ?? []).map((r) => [normalizeForm(r.lemma as string), r])
   );
@@ -115,18 +137,6 @@ export async function pullCloudToLocal(userId: string): Promise<void> {
   for (const k of remoteKnown ?? []) await addKnownLemmaLocal(k.lemma as string);
 }
 
-function remoteToBook(r: Record<string, unknown>): Book {
-  return {
-    id: r.client_id as string,
-    title: r.title as string,
-    text: r.body as string,
-    source: (r.source as string) || undefined,
-    createdAt: new Date(r.created_at as string).getTime(),
-    updatedAt: new Date(r.updated_at as string).getTime(),
-    progressChar: (r.progress_char as number) ?? 0,
-  };
-}
-
 function remoteToVocab(r: Record<string, unknown>, reviews: Record<string, unknown>[]): VocabCard {
   const lemma = r.lemma as string;
   const rev = reviews.find((x) => normalizeForm(x.lemma as string) === normalizeForm(lemma));
@@ -136,7 +146,7 @@ function remoteToVocab(r: Record<string, unknown>, reviews: Record<string, unkno
     lemma,
     display: r.display as string,
     sentence: r.sentence as string,
-    bookId: (r.text_client_id as string) || "",
+    storySlug: (r.text_client_id as string) || (r.story_slug as string) || "",
     createdAt: new Date(r.created_at as string).getTime(),
     due: Date.now(),
     interval: 0,
@@ -155,16 +165,10 @@ function applyReview(card: VocabCard, rev: Record<string, unknown>): void {
   card.reps = rev.reps as number;
 }
 
-export async function syncBook(book: Book): Promise<void> {
+export async function syncProgress(progress: ReadingProgress): Promise<void> {
   const userId = await getUserId();
   if (!userId) return;
-  await upsertText(userId, book);
-}
-
-export async function syncDeleteBook(id: string): Promise<void> {
-  const userId = await getUserId();
-  if (!supabase || !userId) return;
-  await supabase.from("texts").delete().eq("user_id", userId).eq("client_id", id);
+  await upsertProgress(userId, progress);
 }
 
 export async function syncVocab(card: VocabCard): Promise<void> {
@@ -195,18 +199,17 @@ export async function syncKnownLemma(lemma: string): Promise<void> {
   await upsertKnown(userId, lemma);
 }
 
-async function upsertText(userId: string, book: Book): Promise<void> {
+async function upsertProgress(userId: string, progress: ReadingProgress): Promise<void> {
   if (!supabase) return;
-  const row = {
-    user_id: userId,
-    client_id: book.id,
-    title: book.title,
-    body: book.text,
-    source: book.source ?? null,
-    progress_char: book.progressChar ?? 0,
-    updated_at: new Date(book.updatedAt).toISOString(),
-  };
-  await supabase.from("texts").upsert(row, { onConflict: "user_id,client_id" });
+  await supabase.from("reading_progress").upsert(
+    {
+      user_id: userId,
+      story_slug: progress.slug,
+      progress_char: progress.progressChar,
+      updated_at: new Date(progress.updatedAt).toISOString(),
+    },
+    { onConflict: "user_id,story_slug" }
+  );
 }
 
 async function upsertVocab(userId: string, card: VocabCard): Promise<void> {
@@ -215,7 +218,7 @@ async function upsertVocab(userId: string, card: VocabCard): Promise<void> {
     {
       user_id: userId,
       client_id: card.id,
-      text_client_id: card.bookId || null,
+      text_client_id: card.storySlug || null,
       word: card.word,
       lemma: card.lemma,
       display: card.display,

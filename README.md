@@ -8,7 +8,7 @@ The dictionary is built from [Kaikki.org](https://kaikki.org/dictionary/German/)
 
 ## Features
 
-- **Library** — paste text, import `.txt` / `.epub`, or fetch a URL (when CORS allows)
+- **Stories** — curated German texts in the repo (`content/stories/`); home shows title, level, and reading progress
 - **Reader** — click a word for a popup; **Shift+click** two words or **click-drag** across words for a phrase (with English translation)
 - **German lemmas** — nouns as `das Haus, die Häuser`; verbs as `gehen, ging, ist gegangen`; separable verbs like `anrufen` when you click `rufe … an`
 - **Vocabulary** — every lookup can be saved with sentence context; export **CSV** or **Anki TSV**

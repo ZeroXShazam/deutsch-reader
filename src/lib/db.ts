@@ -2,20 +2,16 @@ export {
   loadSettings,
   saveSettings,
   newId,
-  listBooksLocal,
   listVocabLocal,
   listKnownLemmasLocal,
-  putBookLocal,
   putVocabLocal,
   addKnownLemmaLocal,
-  deleteBookLocal,
   deleteVocabLocal,
+  listProgressLocal,
 } from "./db-local";
 import {
-  listBooksLocal,
-  putBookLocal,
-  getBookLocal,
-  deleteBookLocal,
+  getProgressLocal,
+  putProgressLocal,
   listVocabLocal,
   putVocabLocal,
   deleteVocabLocal,
@@ -23,33 +19,25 @@ import {
   dueVocabLocal,
   listKnownLemmasLocal,
   addKnownLemmaLocal,
+  listProgressLocal,
 } from "./db-local";
-import type { Book, VocabCard } from "./types";
+import type { VocabCard, ReadingProgress } from "./types";
 import { normalizeForm } from "./german";
-import { syncBook, syncVocab, syncDeleteBook, syncDeleteVocab, syncKnownLemma } from "./sync";
+import { syncProgress, syncVocab, syncDeleteVocab, syncKnownLemma } from "./sync";
 
-export async function listBooks(): Promise<Book[]> {
-  return listBooksLocal();
+export async function getStoryProgress(slug: string): Promise<number> {
+  const p = await getProgressLocal(slug);
+  return p?.progressChar ?? 0;
 }
 
-export async function getBook(id: string): Promise<Book | undefined> {
-  return getBookLocal(id);
+export async function saveStoryProgress(slug: string, progressChar: number): Promise<void> {
+  const row: ReadingProgress = { slug, progressChar, updatedAt: Date.now() };
+  await putProgressLocal(row);
+  void syncProgress(row);
 }
 
-export async function saveBook(book: Book): Promise<void> {
-  await putBookLocal(book);
-  void syncBook(book);
-}
-
-export async function saveBookProgress(book: Book, progressChar: number): Promise<void> {
-  const updated = { ...book, progressChar, updatedAt: Date.now() };
-  await putBookLocal(updated);
-  void syncBook(updated);
-}
-
-export async function deleteBook(id: string): Promise<void> {
-  await deleteBookLocal(id);
-  void syncDeleteBook(id);
+export async function listAllProgress(): Promise<ReadingProgress[]> {
+  return listProgressLocal();
 }
 
 export async function listVocab(): Promise<VocabCard[]> {

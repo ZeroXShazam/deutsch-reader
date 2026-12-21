@@ -36,6 +36,9 @@ jobs:
       - name: Build German dictionary (Kaikki / Wiktionary)
         run: npm run build:dict
 
+      - name: Build stories index
+        run: npm run build:stories
+
       - name: Build site
         env:
           VITE_BASE_PATH: /deutsch-reader/

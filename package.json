@@ -5,7 +5,8 @@
   "type": "module",
   "scripts": {
     "dev": "vite",
-    "build": "tsc && vite build",
+    "build": "npm run build:stories && tsc && vite build",
+    "build:stories": "node scripts/build-stories.mjs",
     "build:dict": "node scripts/build-dict.mjs",
     "preview": "vite preview"
   },
@@ -15,7 +16,6 @@
   },
   "dependencies": {
     "@supabase/supabase-js": "^2.121.0",
-    "idb": "^8.0.4",
-    "jszip": "^3.10.2"
+    "idb": "^8.0.4"
   }
 }

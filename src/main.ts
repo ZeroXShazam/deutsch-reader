@@ -1,10 +1,5 @@
 import "./app.css";
 import {
-  listBooks,
-  getBook,
-  saveBook,
-  saveBookProgress,
-  deleteBook,
   listVocab,
   saveVocab,
   vocabByLemma,
@@ -15,7 +10,10 @@ import {
   deleteVocab,
   listKnownLemmas,
   markLemmaKnown,
+  getStoryProgress,
+  saveStoryProgress,
 } from "./lib/db";
+import { listStories, getStory, progressPercent } from "./lib/stories";
 import { initAuth, onAuthChange, signInWithEmail, signInWithGitHub, signOut } from "./lib/auth";
 import { supabaseConfigured } from "./lib/supabase";
 import { loadDictionary, lookupWord, dictionaryLoadError } from "./lib/dict";
@@ -23,13 +21,7 @@ import { tokenizeText, sentenceAround, normalizeForm } from "./lib/german";
 import { translatePhrase } from "./lib/translate";
 import { newVocabCard, scheduleAgain } from "./lib/srs";
 import { vocabToCsv, vocabToAnki, downloadText } from "./lib/export";
-import {
-  readTextFile,
-  readEpub,
-  fetchUrlText,
-  titleFromText,
-} from "./lib/import";
-import type { AppSettings, Book, VocabCard, LookupResult } from "./lib/types";
+import type { AppSettings, Story, VocabCard, LookupResult } from "./lib/types";
 
 type Route =
   | { name: "library" }
@@ -73,7 +65,7 @@ function applyTheme() {
 
 function header(active: Route["name"], title: string) {
   const tabs = ["library", "vocab", "review"] as const;
-  const labels = { library: "Library", vocab: "Vocabulary", review: "Review" };
+  const labels = { library: "Stories", vocab: "Vocabulary", review: "Review" };
   return `
     <header class="shell-header">
       <h1>${title}</h1>
@@ -95,133 +87,88 @@ function shell(active: Route["name"], title: string, body: string) {
 }
 
 async function renderLibrary() {
-  const books = await listBooks();
-  const dictErr = dictionaryLoadError();
+  let stories: Story[] = [];
+  let loadErr = "";
+  try {
+    stories = await listStories();
+  } catch (e) {
+    loadErr = e instanceof Error ? e.message : "Could not load stories";
+  }
+  if (dictionaryLoadError() && !loadErr) loadErr = dictionaryLoadError()!;
+
+  const cards = await Promise.all(
+    stories.map(async (s) => {
+      const prog = await getStoryProgress(s.slug);
+      const pct = progressPercent(s, prog);
+      return { s, pct };
+    })
+  );
+
   app.innerHTML = shell(
     "library",
     "DeutschLesen",
     `
-    ${dictErr ? `<p class="hint">Dictionary: ${dictErr}. Run <code>npm run build:dict</code> to generate data.</p>` : `<p class="hint">Dictionary loaded. Click any word while reading for lemma + translation.</p>`}
-    <p class="hint">${authEmail ? `Signed in as ${escapeHtml(authEmail)} — library & vocab sync to Supabase.` : supabaseConfigured ? "Offline / local only until you sign in (☁)." : "Cloud sync not configured in this build (local only)."}</p>
-    <section class="card">
-      <h2 style="margin-top:0">Add text</h2>
-      <div class="form-row">
-        <label for="title-input">Title (optional)</label>
-        <input type="text" id="title-input" placeholder="Chapter 1…" />
-      </div>
-      <div class="form-row">
-        <label for="paste-input">Paste German text</label>
-        <textarea id="paste-input" placeholder="Es war einmal…"></textarea>
-      </div>
-      <button type="button" class="btn" id="save-paste">Save to library</button>
-      <p class="hint">Or import .txt / .epub, or fetch a URL (works when the site allows CORS).</p>
-      <div class="form-row" style="margin-top:1rem">
-        <label for="file-input">Import file</label>
-        <input type="file" id="file-input" accept=".txt,.epub,text/plain,application/epub+zip" />
-      </div>
-      <div class="form-row">
-        <label for="url-input">Import from URL</label>
-        <input type="url" id="url-input" placeholder="https://…" />
-      </div>
-      <button type="button" class="btn secondary" id="fetch-url">Fetch URL</button>
-    </section>
-    <section class="card">
-      <h2 style="margin-top:0">Your library</h2>
+    ${
+      loadErr
+        ? `<p class="hint">${escapeHtml(loadErr)}</p>`
+        : `<p class="hint">Pick a story. Click any word for a translation; drag or Shift+click for phrases.</p>`
+    }
+    <div class="story-grid">
       ${
-        books.length === 0
-          ? `<p class="empty">No texts yet. Paste or import something above.</p>`
-          : `<ul class="book-list">
-        ${books
-          .map(
-            (b) => `
-          <li>
-            <div class="book-meta">
-              <strong>${escapeHtml(b.title)}</strong>
-              <small>${new Date(b.updatedAt).toLocaleString()} · ${b.text.length.toLocaleString()} chars</small>
-            </div>
-            <button type="button" class="btn" data-open="${b.id}">Read</button>
-            <button type="button" class="btn secondary danger" data-del="${b.id}">Delete</button>
-          </li>`
-          )
-          .join("")}
-      </ul>`
+        cards.length === 0
+          ? `<p class="empty">No stories yet.</p>`
+          : cards
+              .map(
+                ({ s, pct }) => `
+        <button type="button" class="story-card" data-open="${escapeHtml(s.slug)}">
+          <span class="level-badge level-${s.level.toLowerCase()}">${s.level}</span>
+          <strong class="story-title">${escapeHtml(s.title)}</strong>
+          ${s.author ? `<span class="story-sub">${escapeHtml(s.author)}</span>` : ""}
+          <span class="story-progress">
+            <span class="story-progress-bar" style="width:${pct}%"></span>
+          </span>
+          <span class="story-pct">${pct > 0 ? `${pct}% read` : "Not started"}</span>
+        </button>`
+              )
+              .join("")
       }
-    </section>`
+    </div>`
   );
   bindHeader("library");
   bindAuthModal();
-  document.getElementById("save-paste")!.onclick = async () => {
-    const text = (document.getElementById("paste-input") as HTMLTextAreaElement).value.trim();
-    if (!text) return;
-    const customTitle = (document.getElementById("title-input") as HTMLInputElement).value.trim();
-    await addBook(text, customTitle || titleFromText(text, "Untitled"));
-  };
-  document.getElementById("file-input")!.onchange = async (e) => {
-    const f = (e.target as HTMLInputElement).files?.[0];
-    if (!f) return;
-    let text = "";
-    if (f.name.toLowerCase().endsWith(".epub")) text = await readEpub(f);
-    else text = await readTextFile(f);
-    const customTitle = (document.getElementById("title-input") as HTMLInputElement).value.trim();
-    await addBook(text, customTitle || titleFromText(text, f.name.replace(/\.[^.]+$/, "")));
-  };
-  document.getElementById("fetch-url")!.onclick = async () => {
-    const url = (document.getElementById("url-input") as HTMLInputElement).value.trim();
-    if (!url) return;
-    try {
-      const text = await fetchUrlText(url);
-      if (!text) throw new Error("No text extracted");
-      const customTitle = (document.getElementById("title-input") as HTMLInputElement).value.trim();
-      await addBook(text, customTitle || titleFromText(text, "Web article"));
-    } catch (err) {
-      alert(err instanceof Error ? err.message : "Import failed");
-    }
-  };
   app.querySelectorAll("[data-open]").forEach((el) => {
-    el.addEventListener("click", () => navigate({ name: "read", id: (el as HTMLElement).dataset.open! }));
+    el.addEventListener("click", () =>
+      navigate({ name: "read", id: (el as HTMLElement).dataset.open! })
+    );
   });
-  app.querySelectorAll("[data-del]").forEach((el) => {
-    el.addEventListener("click", async () => {
-      if (!confirm("Delete this text?")) return;
-      await deleteBook((el as HTMLElement).dataset.del!);
-      render();
-    });
-  });
-}
-
-async function addBook(text: string, title: string) {
-  const now = Date.now();
-  const book: Book = { id: newId(), title, text, createdAt: now, updatedAt: now };
-  await saveBook(book);
-  navigate({ name: "read", id: book.id });
 }
 
 let phraseAnchor: number | null = null;
 
-async function renderReader(id: string) {
-  const book = await getBook(id);
-  if (!book) {
+async function renderReader(slug: string) {
+  const story = await getStory(slug);
+  if (!story) {
     navigate({ name: "library" });
     return;
   }
   await refreshVocab();
-  const tokens = tokenizeText(book.text);
+  const tokens = tokenizeText(story.text);
   const words = tokens.filter((t) => t.type === "word").map((t) => t.text);
 
   app.innerHTML =
     shell(
       "library",
-      book.title,
+      story.title,
       `
     <div class="reader-toolbar">
-      <button type="button" class="btn secondary" id="back-lib">← Library</button>
+      <button type="button" class="btn secondary" id="back-lib">← Stories</button>
       <span class="badge">Shift+click or drag to select a phrase</span>
       <label style="display:flex;align-items:center;gap:0.35rem;margin:0">
         <input type="checkbox" id="highlight-known" checked />
         Highlight known / learning
       </label>
     </div>
-    <article class="card reader-body" id="reader">${renderReaderHtml(book.text, tokens)}</article>
+    <article class="card reader-body" id="reader">${renderReaderHtml(story.text, tokens)}</article>
     `
     ) + `<div id="popup-root"></div>`;
 
@@ -230,14 +177,13 @@ async function renderReader(id: string) {
   document.getElementById("back-lib")!.onclick = () => navigate({ name: "library" });
 
   const reader = document.getElementById("reader")!;
-  if (book.progressChar && book.progressChar > 0) {
-    reader.scrollTop = book.progressChar;
-  }
+  const savedProgress = await getStoryProgress(slug);
+  if (savedProgress > 0) reader.scrollTop = savedProgress;
   let progressTimer: ReturnType<typeof setTimeout> | null = null;
   reader.addEventListener("scroll", () => {
     if (progressTimer) clearTimeout(progressTimer);
     progressTimer = setTimeout(() => {
-      void saveBookProgress(book, reader.scrollTop);
+      void saveStoryProgress(slug, reader.scrollTop);
     }, 400);
   });
   let dragStart: number | null = null;
@@ -250,7 +196,7 @@ async function renderReader(id: string) {
       const a = Math.min(phraseAnchor, idx);
       const b = Math.max(phraseAnchor, idx);
       const slice = words.slice(a, b + 1);
-      void showPhrasePopup(slice, a, book, e);
+      void showPhrasePopup(slice, a, story, e);
       phraseAnchor = null;
       return;
     }
@@ -260,7 +206,7 @@ async function renderReader(id: string) {
       return;
     }
     phraseAnchor = idx;
-    void showWordPopup(words[idx], idx, book, e);
+    void showWordPopup(words[idx], idx, story, e);
   });
 
   reader.addEventListener("mousedown", (e) => {
@@ -278,7 +224,7 @@ async function renderReader(id: string) {
     if (end !== dragStart) {
       const a = Math.min(dragStart, end);
       const b = Math.max(dragStart, end);
-      void showPhrasePopup(words.slice(a, b + 1), a, book, e);
+      void showPhrasePopup(words.slice(a, b + 1), a, story, e);
     }
     dragStart = null;
   });
@@ -305,31 +251,31 @@ function renderReaderHtml(text: string, tokens: ReturnType<typeof tokenizeText>)
     .join("");
 }
 
-async function showWordPopup(word: string, wordIndex: number, book: Book, ev: MouseEvent) {
-  const allWords = tokenizeText(book.text).filter((t) => t.type === "word").map((t) => t.text);
+async function showWordPopup(word: string, wordIndex: number, story: Story, ev: MouseEvent) {
+  const allWords = tokenizeText(story.text).filter((t) => t.type === "word").map((t) => t.text);
   const result = lookupWord(word, allWords, wordIndex);
   const offset = (ev.target as HTMLElement).dataset.o
     ? Number((ev.target as HTMLElement).dataset.o)
-  : book.text.indexOf(word);
-  const sentence = sentenceAround(book.text, offset);
-  await openPopup([result], sentence, book, ev.clientX, ev.clientY);
+  : story.text.indexOf(word);
+  const sentence = sentenceAround(story.text, offset);
+  await openPopup([result], sentence, story, ev.clientX, ev.clientY);
 }
 
-async function showPhrasePopup(slice: string[], startIdx: number, book: Book, ev: MouseEvent) {
-  const allWords = tokenizeText(book.text).filter((t) => t.type === "word").map((t) => t.text);
+async function showPhrasePopup(slice: string[], startIdx: number, story: Story, ev: MouseEvent) {
+  const allWords = tokenizeText(story.text).filter((t) => t.type === "word").map((t) => t.text);
   const results = slice.map((w, i) => lookupWord(w, allWords, startIdx + i));
   const phrase = slice.join(" ");
-  const offset = book.text.indexOf(phrase);
-  const sentence = sentenceAround(book.text, offset >= 0 ? offset : 0);
+  const offset = story.text.indexOf(phrase);
+  const sentence = sentenceAround(story.text, offset >= 0 ? offset : 0);
   const en = await translatePhrase(phrase, loadSettings().translateLang);
   if (en) results.forEach((r) => (r.english = en));
-  await openPopup(results, sentence, book, ev.clientX, ev.clientY, phrase);
+  await openPopup(results, sentence, story, ev.clientX, ev.clientY, phrase);
 }
 
 async function openPopup(
   results: LookupResult[],
   sentence: string,
-  book: Book,
+  story: Story,
   x: number,
   y: number,
   phrase?: string
@@ -362,13 +308,13 @@ async function openPopup(
   };
   document.getElementById("close-popup")!.onclick = close;
   document.getElementById("save-vocab")!.onclick = async () => {
-    await persistVocab(primary, sentence, book.id, false);
+    await persistVocab(primary, sentence, story.slug, false);
     await refreshVocab();
     close();
     alert("Saved to vocabulary.");
   };
   document.getElementById("mark-known")!.onclick = async () => {
-    await persistVocab(primary, sentence, book.id, true);
+    await persistVocab(primary, sentence, story.slug, true);
     await refreshVocab();
     close();
     render();
@@ -387,7 +333,7 @@ async function openPopup(
 async function persistVocab(
   result: LookupResult,
   sentence: string,
-  bookId: string,
+  storySlug: string,
   known: boolean
 ) {
   const lemma = result.entry?.l ?? result.surface;
@@ -400,8 +346,9 @@ async function persistVocab(
       lemma,
       display: result.display,
       sentence,
-      bookId,
+      storySlug,
     });
+  card.storySlug = storySlug;
   card.display = result.display;
   card.sentence = sentence;
   card.known = known;
@@ -531,7 +478,7 @@ function showAuthModal() {
           ? `<p class="hint">Signed in as <strong>${escapeHtml(authEmail)}</strong></p>
              <button type="button" class="btn secondary" id="auth-signout">Sign out</button>`
           : supabaseConfigured
-            ? `<p class="hint">Sign in to sync your library, progress, known words, and flashcards across devices. Local data merges into your account on first login.</p>
+            ? `<p class="hint">Sign in to sync reading progress, known words, and flashcards across devices. Local data merges into your account on first login.</p>
                <div class="form-row">
                  <label for="auth-email">Email (magic link)</label>
                  <input type="text" id="auth-email" placeholder="you@example.com" autocomplete="email" />
