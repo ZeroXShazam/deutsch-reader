@@ -8,3 +8,4 @@ scripts/data/build-dict.log
 public/data/dict.json
 .env
 .env.*
+!.env.example
