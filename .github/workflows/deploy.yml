@@ -38,7 +38,7 @@ jobs:
 
       - name: Build site
         env:
-          VITE_BASE_PATH: /${{ github.event.repository.name }}/
+          VITE_BASE_PATH: /deutsch-reader/
         run: npm run build
 
       - uses: actions/upload-pages-artifact@v3
