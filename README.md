@@ -61,7 +61,7 @@ This repository includes `.github/workflows/deploy.yml`.
    - Run `npm run build` with `VITE_BASE_PATH=/<repo-name>/`
    - Deploy the `docs/` folder to Pages
 
-Your site will be available at `https://<username>.github.io/<repo-name>/` once the workflow succeeds.
+Live site: **https://zeroxshazam.github.io/deutsch-reader/** (once the workflow succeeds).
 
 ### Manual deploy (no Actions)
 
